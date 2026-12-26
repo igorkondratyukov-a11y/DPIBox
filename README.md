@@ -1,4 +1,4 @@
-dpibox: zapret2 v1.0.9
+dpibox 1.o1: zapret2 v1.0.9
 
 Windows x64: запустите service.bat -> 4 (автотест) -> 1 (автозапуск).
 Linux (x86_64/arm64, nftables, curl; systemd, OpenRC, runit, dinit, SysVinit): sudo ./service.sh, те же пункты.
