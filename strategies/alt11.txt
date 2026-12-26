@@ -1,0 +1,2 @@
+--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:repeats=8
+--lua-desync=multidisorder:pos=1,sniext+1,host+1,midsld,endhost-1

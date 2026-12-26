@@ -1,0 +1,10 @@
+google-analytics.com
+googletagmanager.com
+scorecardresearch.com
+hotjar.com
+mixpanel.com
+amplitude.com
+mc.yandex.ru
+top-fwz1.mail.ru
+connect.facebook.net
+appsflyer.com

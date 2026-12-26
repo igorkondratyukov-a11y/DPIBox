@@ -1,0 +1,2 @@
+--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,dupsid,sni=www.google.com:repeats=6
+--lua-desync=multisplit:pos=1,midsld

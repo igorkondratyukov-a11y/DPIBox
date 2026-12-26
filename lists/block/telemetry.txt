@@ -1,0 +1,3 @@
+vortex.data.microsoft.com
+events.data.microsoft.com
+incoming.telemetry.mozilla.org
