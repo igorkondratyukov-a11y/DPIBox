@@ -9,3 +9,5 @@ discord.gg
 discord.media
 discordapp.com
 discordapp.net
+youtube-nocookie.com
+discordcdn.com

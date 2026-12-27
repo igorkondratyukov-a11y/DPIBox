@@ -7,10 +7,14 @@ case $(uname -m) in x86_64) A=x86_64;; aarch64) A=arm64;; *) echo "Unsupported C
 get() { sed -n "s/^$1=//p" settings.conf | tr -d '\r'; }
 LOG=$(get LOG); WD=$(get WATCHDOG)
 [ -t 1 ] || LOG=off   # no browsing history in service logs
+[ -n "$DBX_NOWD" ] && WD=off
 [ -n "$DBX_TEST" ] && { LOG=off; WD=off; }
 [ -f "strategies/$ALT.txt" ] || { echo "No strategy $ALT"; exit 1; }
 . ./deps.sh; deps || exit 1
 for m in nfnetlink_queue nft_queue nf_conntrack; do modprobe $m 2>/dev/null; done
+exec 9>/run/dpibox.lock
+for i in 1 2 3 4 5 6 7 8; do flock -n 9 && break; sleep 1; done
+flock -n 9 || { echo "dpibox is already running (service? use Reset)"; exit 1; }
 clean() { nft delete table inet dpibox 2>/dev/null; }
 clean
 nft -f - <<NFT || exit 1
@@ -26,7 +30,7 @@ if [ "$(get QUIC)" = block ]; then
   nft 'add chain inet dpibox noquic { type filter hook output priority 0; }' &&
   nft add rule inet dpibox noquic udp dport 443 reject || echo "Could not block QUIC"
 fi
-trap 'kill $PID 2>/dev/null; clean' EXIT
+trap 'kill $PID 2>/dev/null; wait $PID 2>/dev/null; clean' EXIT
 trap 'exit 0' INT TERM
 # nfqws2 drops capabilities and cannot read a private home dir: stage its files
 DIR=$PWD; RUN=/run/dpibox
@@ -52,14 +56,15 @@ build() { # $1 = strategy
                           --new $QUIC --payload=quic_initial --lua-desync=dbx_log:tag=DIRECT)
 }
 cd "$RUN" || exit 1
-engine() { build "$1"; "$DIR/bin/linux-$A/nfqws2" --qnum=200 --user=root "${A_[@]}" & PID=$!; echo "Running $1. Ctrl+C to stop."; }
+engine() { build "$1"; "$DIR/bin/linux-$A/nfqws2" --qnum=200 --user=root "${A_[@]}" 9>&- & PID=$!; echo "Running $1. Ctrl+C to stop."; }
 engine "$ALT"
 if [ "$WD" != on ]; then wait $PID; exit; fi
-fails=0; t=0
-while sleep 5; do
-  kill -0 $PID 2>/dev/null || { echo "Engine died, restarting"; sleep 3; engine "$ALT"; continue; }
+fails=0; t=0; dead=0
+while sleep 5 9>&- & wait $!; do
+  kill -0 $PID 2>/dev/null || { dead=$((dead+1)); [ $dead -gt 3 ] && { echo "Engine keeps failing, see errors above"; exit 1; }; echo "Engine died, restarting"; engine "$ALT"; continue; }
   t=$((t+5)); [ $t -lt 60 ] && continue; t=0
-  if curl -s -o /dev/null -m 8 -r 0-65535 https://www.youtube.com; then fails=0; else fails=$((fails+1)); fi
+  dead=0
+  if curl -s -o /dev/null -m 8 -r 0-65535 https://www.youtube.com 9>&-; then fails=0; else fails=$((fails+1)); fi
   if [ $fails -ge 3 ] && curl -s -o /dev/null -m 8 https://ya.ru; then   # internet is up, strategy is not
     n=${ALT#alt}; case $n in *[!0-9]*) n=0;; esac
     ALT=alt$((n+1)); [ -f "$DIR/strategies/$ALT.txt" ] || ALT=alt1

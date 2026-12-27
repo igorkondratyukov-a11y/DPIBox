@@ -82,7 +82,7 @@ restart() { installed && { svc stop; sleep 1; svc start; }; return 0; }
 check() { # prints: sites_ok total_ms
   n=0; ms=0
   for u in https://www.youtube.com https://discord.com https://i.ytimg.com/generate_204; do
-    if t=$(curl -s -o /dev/null -m 8 -r 0-65535 -w '%{time_total}' "$u"); then n=$((n+1)); else t=8; fi
+    if t=$(curl -s -o /dev/null -m 8 -r 0-65535 -w '%{time_total}' "$@" "$u"); then n=$((n+1)); else t=8; fi
     t=${t/,/.}; ms=$((ms + 10#${t%.*} * 1000 + 10#$(printf '%.3s' "${t#*.}000")))
   done; echo "$n $ms"; }
 autotest() { # $1 = file pattern
@@ -104,6 +104,44 @@ autotest() { # $1 = file pattern
   else echo "No strategy was better than no bypass"; fi
   installed && svc start
 }
+dom() { local d=${1#*://}; d=${d%%/*}; d=${d%%:*}; echo "${d#www.}" | tr -d ' \r' | tr A-Z a-z; }
+case $(uname -m) in x86_64) CIADPI=bin/linux-x86_64/ciadpi;; *) CIADPI=bin/linux-arm64/ciadpi;; esac
+proxy() { "$CIADPI" -i 127.0.0.1 -p "$1" -H lists/general.txt -s 1+s; }
+diag() {
+  installed && svc stop >/dev/null 2>&1
+  for h in www.youtube.com discord.com; do
+    ip=$(getent ahostsv4 $h | awk 'NR==1{print $1}')
+    [ -z "$ip" ] && { echo "$h: DNS fails -> change DNS / enable DoH"; continue; }
+    out=$(curl -s -o /dev/null -m 8 -r 0-65535 -w '%{time_connect}' https://$h); rc=$?
+    if [ $rc = 0 ]; then echo "$h ($ip): opens without bypass"
+    elif [[ $out =~ ^0[.,]0+$ || -z $out ]]; then echo "$h ($ip): no TCP connection -> IP block or DNS spoofing, DPI bypass will not help"
+    else echo "$h ($ip): TCP ok, TLS/data cut (curl $rc) -> DPI, try Auto test / Hybrid"; fi
+  done
+  installed && svc start
+}
+hybrid_test() {
+  installed && svc stop >/dev/null 2>&1
+  proxy 1081 >/dev/null 2>&1 & pp=$!; p=; sleep 1
+  trap 'kill $p $pp 2>/dev/null' INT
+  kill -0 $pp 2>/dev/null || { echo "Proxy did not start"; return; }
+  best=0; bestms=999999; pick=
+  for f in $(ls strategies/*.txt | sort -V); do a=$(basename "$f" .txt)
+    DBX_TEST=1 /bin/bash ./general.sh "$a" >engine.log 2>&1 & p=$!; sleep 2
+    kill -0 $p 2>/dev/null || { tail -n 15 engine.log; break; }
+    read -r r ms <<<"$(check --socks5-hostname 127.0.0.1:1081)"; kill $p; wait $p 2>/dev/null
+    echo "hybrid $a: $r/3, $ms ms"
+    if (( r > best || (r > 0 && r == best && ms < bestms) )); then best=$r; bestms=$ms; pick=$a; fi
+  done
+  kill $pp 2>/dev/null; trap - INT
+  [ -n "$pick" ] && { echo "$pick" > current.txt; echo "Best: $pick. Start it with 'hybrid run'."; }
+  installed && svc start
+}
+hybrid_run() {
+  installed && svc stop >/dev/null 2>&1
+  proxy 1080 & pp=$!
+  echo "Hybrid: set browser proxy SOCKS5 127.0.0.1:1080. Ctrl+C to stop."
+  trap : INT; DBX_NOWD=1 /bin/bash ./general.sh; trap - INT; kill $pp 2>/dev/null
+}
 get() { sed -n "s/^$1=//p" settings.conf | tr -d '\r'; }
 settings() {
   while true; do
@@ -111,11 +149,11 @@ settings() {
     echo "number = toggle, b = block a domain, a = allow a domain, Enter = back"
     read -rp "settings> " s || return
     case $s in
-      [1-9]) line=$(sed -n "${s}p" settings.conf); k=${line%%=*}
+      [1-9]) line=$(sed -n "${s}p" settings.conf | tr -d '\r'); k=${line%%=*}
         case ${line#*=} in on) v=off;; off) v=on;; allow) v=block;; block) v=allow;; *) continue;; esac
         sed -i "s/^$k=.*/$k=$v/" settings.conf;;
-      b) read -rp "domain: " d; [ -n "$d" ] && echo "$d" >> lists/block/trackers.txt;;
-      a) read -rp "domain: " d; [ -n "$d" ] && echo "$d" >> lists/allow.txt;;
+      b) read -rp "domain: " d; d=$(dom "$d"); [ -n "$d" ] && echo "$d" >> lists/block/trackers.txt;;
+      a) read -rp "domain: " d; d=$(dom "$d"); [ -n "$d" ] && echo "$d" >> lists/allow.txt;;
       *) restart; return;;
     esac
   done
@@ -134,7 +172,7 @@ while true; do
   if installed; then st=$(svc status 2>&1); else st="not installed"; fi
   echo; echo "Init: $INIT | strategy: $(cat current.txt) | service: $st"
   echo "1) Install autostart  2) Remove  3) Choose alt  4) Auto test  5) Add site  6) Run now"
-  echo "7) Settings/firewall  8) extrabox  9) Emergency  10) Reset network  0) Exit"
+  echo "7) Settings/firewall  8) extrabox  9) Emergency  10) Reset network  11) Diagnose  12) Hybrid  0) Exit"
   read -rp "> " c || exit 0
   case $c in
     1) install_svc;;
@@ -144,7 +182,7 @@ while true; do
        if [ -f "strategies/$a.txt" ]; then echo "$a" > current.txt; echo "Selected $a"; restart
        else echo "No such alt"; fi;;
     4) autotest 'alt*';;
-    5) read -rp "domain: " d; [ -n "$d" ] && echo "$d" >> lists/general.txt; restart;;
+    5) read -rp "domain: " d; d=$(dom "$d"); [ -n "$d" ] && echo "$d" >> lists/general.txt; restart;;
     6) installed && svc stop >/dev/null 2>&1; trap : INT; /bin/bash ./general.sh; trap - INT;;
     7) settings;;
     8) read -rp "extrabox (no root): test / run / autostart / remove: " x
@@ -154,6 +192,8 @@ while true; do
        *) echo "Unknown command";; esac;;
     9) emergency;;
     10) reset_net;;
+    11) diag;;
+    12) read -rp "hybrid: test / run: " x; case $x in test) hybrid_test;; run) hybrid_run;; esac;;
     0) exit 0;;
   esac
 done
